@@ -12,7 +12,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langgraph.types import Command
 
@@ -25,10 +25,14 @@ from sherlog.safety.policy import Policy
 from sherlog.sim.simulator import Simulator
 from sherlog.tools.registry import ToolRegistry
 from sherlog.tools.store import load_store
-from sherlog.topology import load_catalog
+from sherlog.topology import Catalog, load_catalog
 from sherlog.workflow.build import build_spec
 from sherlog.workflow.context import RunContext
 from sherlog.workflow.state import IncidentState
+
+if TYPE_CHECKING:
+    from sherlog.config import SherlogConfig
+    from sherlog.executors import Executor
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 
@@ -98,15 +102,17 @@ def open_incidents(root: Path) -> dict[str, str]:
 
 def _context(
     run_id: str,
-    scenario_dir: Path,
+    store_dir: Path,
     provider: Provider,
     path: Path,
     auto_approve: bool,
     state: IncidentState | None,
     root: Path,
+    catalog: Catalog | None = None,
+    executor: Executor | None = None,
 ) -> RunContext:
-    store = load_store(str(scenario_dir.resolve()))
-    catalog = load_catalog()
+    store = load_store(str(store_dir.resolve()))
+    catalog = catalog or load_catalog()
     tracer = Tracer(run_id, path / "trace.jsonl")
     budget = Budget(usage=state.usage if state else None)
     registry = ToolRegistry(
@@ -115,7 +121,7 @@ def _context(
     applied = [a.action for a in state.actions] if state else []
     return RunContext(
         run_id=run_id,
-        scenario_dir=scenario_dir,
+        scenario_dir=store_dir,
         store=store,
         catalog=catalog,
         tracer=tracer,
@@ -123,13 +129,20 @@ def _context(
         llm=LLMClient(provider, tracer, budget),
         registry=registry,
         policy=Policy(store, catalog),
-        simulator=Simulator(scenario_dir, applied),
+        executor=executor or Simulator(store_dir, applied),
         auto_approve=auto_approve,
         open_incidents=open_incidents(root),
     )
 
 
-def _drive(run_id: str, ctx: RunContext, path: Path, payload: Any, segment: str) -> RunResult:
+def _drive(
+    run_id: str,
+    ctx: RunContext,
+    path: Path,
+    payload: Any,
+    segment: str,
+    sconf: SherlogConfig | None = None,
+) -> RunResult:
     spec = build_spec()
     spec.on_step = lambda node, st: write_snapshot(path / "state.json", st)
     graph = spec.compile(ctx, open_saver(path.parent / "checkpoints.sqlite", IncidentState))
@@ -147,7 +160,82 @@ def _drive(run_id: str, ctx: RunContext, path: Path, payload: Any, segment: str)
     write_snapshot(path / "state.json", state, {"pending": pending})
     if state.postmortem_md:
         atomic_write(path / "postmortem.md", state.postmortem_md)
+    if sconf is not None and sconf.notify.slack_webhook_url:
+        from sherlog.notify import run_message, slack
+
+        slack(sconf.notify.slack_webhook_url, run_message(state, pending, sconf.notify.public_url))
     return RunResult(run_id, state.status, state, pending, path)
+
+
+def live_executor(
+    cfg: SherlogConfig, run_id: str, path: Path, applied: list[dict[str, Any]]
+) -> Executor:
+    from sherlog.connectors.prometheus import fetch_metrics
+    from sherlog.executors import LiveExecutor
+
+    return LiveExecutor(
+        cfg.executor.type,
+        run_id,
+        path / "verify",
+        lambda s, e: fetch_metrics(cfg, s, e),
+        url=cfg.executor.url,
+        headers=cfg.executor.headers,
+        timeout=cfg.executor.timeout_seconds,
+        wait_seconds=cfg.verify.wait_seconds,
+        window_seconds=cfg.verify.window_seconds,
+        applied=applied,
+    )
+
+
+def start_live_run(
+    alert: dict[str, Any],
+    cfg: SherlogConfig,
+    provider: str | None = None,
+    auto_approve: bool | None = None,
+    run_id: str | None = None,
+    end: float | None = None,
+    provider_obj: Provider | None = None,
+) -> RunResult:
+    """Investigate a real alert: snapshot the window from Prometheus/Loki/change log, then
+    run the same workflow on it. Actions go to the configured executor."""
+    from sherlog.live import build_snapshot
+
+    root = cfg.resolve(cfg.runs_dir)
+    prov = provider_obj or make_provider(provider or cfg.investigation.provider)
+    stamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S")
+    run_id = run_id or f"{alert['service']}-{stamp}-{secrets.token_hex(2)}"
+    path = root / run_id
+    path.mkdir(parents=True, exist_ok=True)
+    auto = cfg.investigation.auto_approve if auto_approve is None else auto_approve
+    meta = {
+        "run_id": run_id,
+        "mode": "live",
+        "config": cfg.path,
+        "scenario_dir": str(path / "snapshot"),
+        "provider": prov.name,
+        "model": prov.model,
+        "auto_approve": auto,
+        "created": datetime.now(tz=UTC).isoformat(),
+    }
+    atomic_write(path / "meta.json", json.dumps(meta, indent=1))
+    with Tracer(run_id, path / "trace.jsonl").span("snapshot", alert["service"]) as span:
+        full = build_snapshot(cfg, alert, path / "snapshot", end=end)
+        span.set(manifest=json.loads((path / "snapshot" / "manifest.json").read_text()))
+    ctx = _context(
+        run_id,
+        path / "snapshot",
+        prov,
+        path,
+        auto,
+        None,
+        root,
+        catalog=cfg.catalog(),
+        executor=live_executor(cfg, run_id, path, []),
+    )
+    initial = IncidentState(
+        run_id=run_id, scenario_dir=str(path / "snapshot"), provider=prov.name, raw_alert=full
+    )
+    return _drive(run_id, ctx, path, initial, "start", cfg)
 
 
 def start_run(
@@ -200,9 +288,25 @@ def resume_run(
     prov = provider_obj or make_provider(
         meta["provider"] if meta["provider"] != "scripted" else None
     )
-    ctx = _context(run_id, Path(meta["scenario_dir"]), prov, path, False, state, root)
+    cfg: SherlogConfig | None = None
+    catalog: Catalog | None = None
+    executor: Executor | None = None
+    if meta.get("mode") == "live":
+        from sherlog.config import load_config
+
+        cfg = load_config(Path(meta["config"]))
+        catalog = cfg.catalog()
+        executor = live_executor(cfg, run_id, path, [a.action for a in state.actions])
+    ctx = _context(
+        run_id, Path(meta["scenario_dir"]), prov, path, False, state, root, catalog, executor
+    )
     return _drive(
-        run_id, ctx, path, Command(resume={"decision": decision, "note": note, "by": by}), "resume"
+        run_id,
+        ctx,
+        path,
+        Command(resume={"decision": decision, "note": note, "by": by}),
+        "resume",
+        cfg,
     )
 
 

@@ -205,7 +205,7 @@ def execute(state: IncidentState, ctx: RunContext) -> dict[str, Any]:
             raise PermissionError(f"{action.action} needs approval")
         at = _sim_clock(state, 60 * (len(results) + 1))
         with ctx.tracer.span("action", action.action, action=action.model_dump()) as span:
-            msg = ctx.simulator.apply(action.model_dump())
+            msg = ctx.executor.apply(action.model_dump())
             span.set(result=msg)
         results.append(ActionResult(action=action.model_dump(), ok=True, message=msg, at=at))
         events = [*events, *event(state, "execute", "action", msg, at)[-1:]]
@@ -223,13 +223,11 @@ def _post_mean(series: dict[str, Any], svc: str, metric: str) -> float | None:
 def verify(state: IncidentState, ctx: RunContext) -> dict[str, Any]:
     assert state.alert is not None and state.plan is not None
     a = state.alert
-    series = ctx.simulator.post_metrics()["series"]
+    series = ctx.executor.post_metrics()["series"]
     targets = [(a.service, a.metric, a.op, a.threshold)]
-    gw = ctx.catalog.services["api-gateway"].slo
-    targets += [
-        ("api-gateway", "error_rate", ">", gw["error_rate"]),
-        ("api-gateway", "latency_p99_ms", ">", gw["latency_p99_ms"]),
-    ]
+    for edge in ctx.catalog.edge():
+        slo = ctx.catalog.services[edge].slo
+        targets += [(edge, m, ">", slo[m]) for m in ("error_rate", "latency_p99_ms") if m in slo]
     d = state.diagnosis
     if (
         d

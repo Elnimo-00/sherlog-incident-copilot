@@ -38,6 +38,9 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S"]
 ignore = ["E501", "S101", "S311", "RUF001", "RUF012"]
 
 [tool.ruff.lint.per-file-ignores]
+# urlopen on config-supplied URLs; each call site checks the scheme is http(s) first
+"src/sherlog/{cli,executors,notify}.py" = ["S310"]
+"src/sherlog/connectors/http.py" = ["S310"]
 "tests/*" = ["S", "B", "E501"]
 # sim/ builds synthetic log text: SQL-looking strings are fake log lines, long lines are literals.
 "src/sherlog/sim/*" = ["S608", "E741", "E501"]

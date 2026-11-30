@@ -15,10 +15,10 @@ class Service(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    kind: str
-    tier: str
-    owner: str
-    replicas: int
+    kind: str = "service"  # service | stateful | queue | external
+    tier: str = "2"
+    owner: str = "unknown"
+    replicas: int = 1
     depends_on: list[str] = Field(default_factory=list)
     slo: dict[str, float] = Field(default_factory=dict)
     user_facing: bool = False
@@ -30,9 +30,18 @@ class Catalog(BaseModel):
 
     platform: str
     services: dict[str, Service]
-    external: dict[str, dict[str, str]]
-    flags: dict[str, dict[str, Any]]
-    limits: dict[str, Any]
+    external: dict[str, dict[str, str]] = Field(default_factory=dict)
+    flags: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    limits: dict[str, Any] = Field(default_factory=dict)
+    runbook_dirs: list[str] = Field(default_factory=list)
+
+    def edge(self) -> list[str]:
+        """User-facing entry points (their errors are what users see)."""
+        out = [n for n, s in self.services.items() if s.user_facing]
+        return out or [n for n in self.services if not self.upstream(n)][:3]
+
+    def critical(self) -> list[str]:
+        return [n for n, s in self.services.items() if s.revenue_critical]
 
     def upstream(self, service: str) -> list[str]:
         """Services that (transitively) call `service` — they feel its failures."""
@@ -68,14 +77,22 @@ def catalog_dir() -> Path:
     return Path(str(resources.files("sherlog") / "catalog"))
 
 
+def catalog_from_dict(raw: dict[str, Any]) -> Catalog:
+    services = {
+        name: Service(name=name, **{k: v for k, v in (spec or {}).items() if k != "metrics"})
+        for name, spec in raw["services"].items()
+    }
+    return Catalog(
+        platform=raw.get("platform", "platform"),
+        services=services,
+        external=raw.get("external") or {},
+        flags=raw.get("flags") or {},
+        limits=raw.get("limits") or {},
+        runbook_dirs=raw.get("runbook_dirs") or [],
+    )
+
+
 @lru_cache(maxsize=1)
 def load_catalog() -> Catalog:
-    raw = yaml.safe_load((catalog_dir() / "services.yaml").read_text())
-    services = {name: Service(name=name, **spec) for name, spec in raw["services"].items()}
-    return Catalog(
-        platform=raw["platform"],
-        services=services,
-        external=raw.get("external", {}),
-        flags=raw.get("flags", {}),
-        limits=raw.get("limits", {}),
-    )
+    """The demo platform's catalog (used with the built-in simulator)."""
+    return catalog_from_dict(yaml.safe_load((catalog_dir() / "services.yaml").read_text()))

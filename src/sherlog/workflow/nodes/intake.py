@@ -57,8 +57,13 @@ def intake(state: IncidentState, ctx: RunContext) -> dict[str, Any]:
 
 def severity(ctx: RunContext, alert: Alert) -> tuple[str, str]:
     s, e = ts(alert.fired_at) - 300, ts(alert.data_until)
-    gw = mean_between(ctx, "api-gateway", "error_rate", s, e) or 0.0
-    rev = max(mean_between(ctx, svc, "error_rate", s, e) or 0.0 for svc in ("checkout", "payments"))
+    gw = max(
+        [mean_between(ctx, svc, "error_rate", s, e) or 0.0 for svc in ctx.catalog.edge()] or [0.0]
+    )
+    rev = max(
+        [mean_between(ctx, svc, "error_rate", s, e) or 0.0 for svc in ctx.catalog.critical()]
+        or [0.0]
+    )
     breaches = []
     slo_metric = {
         "error_rate": ("error_rate", ">"),
@@ -76,7 +81,8 @@ def severity(ctx: RunContext, alert: Alert) -> tuple[str, str]:
             v = mean_between(ctx, name, metric, s, e)
             if v is not None and (v > limit if op == ">" else v < limit):
                 breaches.append(f"{name}.{metric}={v:.3g}")
-    facts = f"edge 5xx {gw:.1%}, checkout/payments errors {rev:.1%}"
+    crit = "/".join(ctx.catalog.critical()) or "critical-path"
+    facts = f"edge 5xx {gw:.1%}, {crit} errors {rev:.1%}"
     if gw >= 0.10 or rev >= 0.5:
         return "SEV1", f"major user impact: {facts}"
     if gw >= 0.02 or rev >= 0.10:
@@ -109,8 +115,12 @@ def gather_context(state: IncidentState, ctx: RunContext) -> dict[str, Any]:
     a = state.alert
     fired, until = ts(a.fired_at), ts(a.data_until)
     inc_s = fired - INCIDENT_LOOKBACK
-    base_e = inc_s - BASELINE_GAP
-    base_s = base_e - (until - inc_s)
+    start = ctx.store.window_start
+    inc_s = max(inc_s, start + 60)
+    # baseline: an equal-length window ending an hour before the incident window, or as much
+    # healthy history as the snapshot has when it is shorter than that
+    base_e = max(start + 30, inc_s - min(BASELINE_GAP, (inc_s - start) / 2))
+    base_s = max(start, base_e - (until - inc_s))
     w = {
         "incident": [iso(inc_s), iso(until)],
         "baseline": [iso(base_s), iso(base_e)],
@@ -128,13 +138,20 @@ def gather_context(state: IncidentState, ctx: RunContext) -> dict[str, Any]:
     runbooks = reg.call(
         "search_runbooks", {"query": f"{a.name} {a.summary} {a.service} {a.metric}"}
     )
-    svcs = [a.service, "api-gateway", *ctx.catalog.services.get(a.service, _none()).depends_on]
+    svcs = [
+        a.service,
+        *ctx.catalog.edge(),
+        *ctx.catalog.services.get(a.service, _none()).depends_on,
+    ]
     checks: list[tuple[str, str]] = []
     for svc in dict.fromkeys(svcs):
         for metric in ("error_rate", "latency_p99_ms"):
             if svc in ctx.store.series and metric in ctx.store.series[svc]:
                 checks.append((svc, metric))
-    checks += [(a.service, a.metric), ("postgres", "cpu_pct"), ("redis", "cache_hit_rate")]
+    checks.append((a.service, a.metric))
+    for name, spec in ctx.catalog.services.items():  # saturation of shared stateful deps
+        if spec.kind == "stateful":
+            checks += [(name, "cpu_pct"), (name, "cache_hit_rate")]
     anomalies = []
     for svc, metric in dict.fromkeys(checks):
         if svc not in ctx.store.series or metric not in ctx.store.series[svc]:

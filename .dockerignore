@@ -1,0 +1,8 @@
+.git
+.venv
+data
+runs
+results
+examples/demo-stack/.env
+examples/demo-stack/sherlog-token
+**/__pycache__

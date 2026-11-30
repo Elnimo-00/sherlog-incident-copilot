@@ -194,12 +194,12 @@ class Policy:
                     "(volumes can only grow)"
                 )
         elif isinstance(action, DeadLetterMessage):
-            if action.queue != "notifications":
+            if action.queue not in self.catalog.services:
                 errs.append(f"unknown queue {action.queue!r}")
             if not MESSAGE_ID.match(action.message_id):
                 errs.append(f"message id {action.message_id!r} is not of the form msg-xxxxxx")
             elif not any(
-                action.message_id in ln.msg for ln in self.store.logs.get("notifications", [])
+                action.message_id in ln.msg for ln in self.store.logs.get(action.queue, [])
             ):
-                errs.append(f"message {action.message_id} never appears in notifications logs")
+                errs.append(f"message {action.message_id} never appears in {action.queue} logs")
         return errs

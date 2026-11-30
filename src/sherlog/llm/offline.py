@@ -106,6 +106,14 @@ def _resp(blocks: list[Block], req: LLMRequest) -> LLMResponse:
     )
 
 
+def _logged(c: dict[str, Any]) -> set[str]:
+    return set(c.get("services_with_logs") or LOGGED)
+
+
+def _edge(c: dict[str, Any]) -> list[str]:
+    return list(c.get("edge") or ["api-gateway"])
+
+
 def _blocks(msg: dict[str, Any]) -> list[dict[str, Any]]:
     content = msg.get("content")
     return content if isinstance(content, list) else []
@@ -203,7 +211,7 @@ class OfflineProvider:
             for a in sorted(
                 c.get("anomalies", []), key=lambda a: (a["first_onset"] or {}).get("ts", "9")
             )
-            if a["service"] not in ("api-gateway",) and a.get("first_onset")
+            if a["service"] not in _edge(c) and a.get("first_onset")
         ]
         for a in anomalous:
             if len(drafts) >= 4 or ("dependency_failure", a["service"]) in tried_cats:
@@ -213,8 +221,9 @@ class OfflineProvider:
             drafts.append(_draft("dependency_failure", a["service"], None, 0.3, onset))
             break
         if len(drafts) < 2:
-            svc = alert["service"] if alert["service"] in LOGGED else "api-gateway"
-            for cand in (svc, "api-gateway"):
+            edge = _edge(c)[0]
+            svc = alert["service"] if alert["service"] in _logged(c) else edge
+            for cand in (svc, edge):
                 if len(drafts) < 2 and not any(d["service"] == cand for d in drafts):
                     drafts.append(_draft("dependency_failure", cand, None, 0.25, onset))
         reasoning = (
@@ -252,7 +261,7 @@ class OfflineProvider:
             survey |= set(c.get("blast_radius", {}).get("downstream", []))
             if c["alert"].get("source") == "synthetics":
                 survey.add("synthetics")
-        for svc in sorted(s for s in survey if s in LOGGED):
+        for svc in sorted(s for s in survey if s in _logged(c)):
             wanted.append(("top_log_patterns", {"service": svc, "start": w[0], "end": w[1]}))
         for h in hyps:
             wanted.append(("find_anomalies", metric_check(h["category"], h["service"], onset)))
@@ -262,7 +271,7 @@ class OfflineProvider:
             for row in self._new_errors(r):
                 m = re.match(r"^upstream (\S+) returned|^(\S+) call failed", row["template"])
                 dep = (m.group(1) or m.group(2)) if m else None
-                if dep and dep in LOGGED and dep not in patterns:
+                if dep and dep in _logged(c) and dep not in patterns:
                     wanted.append(
                         ("top_log_patterns", {"service": dep, "start": w[0], "end": w[1]})
                     )
@@ -304,7 +313,7 @@ class OfflineProvider:
         on = [
             a["first_onset"]["ts"]
             for a in c.get("anomalies", [])
-            if a.get("first_onset") and a["service"] in (alert_svc, "api-gateway")
+            if a.get("first_onset") and a["service"] in (alert_svc, *_edge(c))
         ]
         on = on or [a["first_onset"]["ts"] for a in c.get("anomalies", []) if a.get("first_onset")]
         return min(on) if on else None

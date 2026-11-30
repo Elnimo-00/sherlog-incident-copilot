@@ -93,6 +93,8 @@ def hypothesize(state: IncidentState, ctx: RunContext) -> dict[str, Any]:
         "service_graph": c["service_graph"],
         "runbooks": c["runbooks"],
         "alert_metric_vs_baseline": c["alert_metric_vs_baseline"],
+        "services_with_logs": ctx.store.services_with_logs(),
+        "edge": ctx.catalog.edge(),
         "previous_hypotheses": [_hyp_view(h) for h in state.hypotheses],
         "failed_fixes": state.failed_fixes,
         "evidence_so_far": _evidence_view(state),
@@ -157,6 +159,8 @@ def test(state: IncidentState, ctx: RunContext) -> dict[str, Any]:
         "validation_errors": state.validation_errors,
         "failed_fixes": state.failed_fixes,
         "max_tool_calls": ctx.max_tool_calls_per_round,
+        "services_with_logs": ctx.store.services_with_logs(),
+        "edge": ctx.catalog.edge(),
         "new_hypotheses_allowed": allowed_new,
     }
     hyp_ids = {h.id for h in state.hypotheses}

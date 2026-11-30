@@ -16,3 +16,12 @@ jobs:
       - run: make data
       - run: make test
       - run: make eval
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t sherlog .
+      - run: docker run --rm sherlog --help
+      - run: docker compose -f examples/demo-stack/docker-compose.yml config -q
+        env:
+          SHERLOG_TOKEN: ci-placeholder-token-0123456789

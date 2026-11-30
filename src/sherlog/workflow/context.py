@@ -8,9 +8,9 @@ from typing import Any
 
 from sherlog.engine.budget import Budget
 from sherlog.engine.tracing import Tracer
+from sherlog.executors import Executor
 from sherlog.llm.client import LLMClient
 from sherlog.safety.policy import Policy
-from sherlog.sim.simulator import Simulator
 from sherlog.tools.registry import ToolRegistry
 from sherlog.tools.store import ScenarioStore
 from sherlog.topology import Catalog
@@ -27,7 +27,7 @@ class RunContext:
     llm: LLMClient
     registry: ToolRegistry
     policy: Policy
-    simulator: Simulator
+    executor: Executor
     auto_approve: bool = False
     approver: str = "on-call"
     # fingerprint -> run_id of incidents that are still open (paused awaiting approval)

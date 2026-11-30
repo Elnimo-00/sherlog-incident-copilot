@@ -47,6 +47,16 @@ def e(v: Any) -> str:
     return html.escape("" if v is None else str(v), quote=True)
 
 
+def login_page(error: bool = False) -> str:
+    msg = "<p class='bad'>wrong token</p>" if error else ""
+    return page(
+        "sherlog login",
+        f"<h2>sign in</h2><form class='panel' method='post' action='/login'>{msg}"
+        "<input type='password' name='token' placeholder='SHERLOG_TOKEN' size='40' autofocus> "
+        "<button>sign in</button></form>",
+    )
+
+
 def page(title: str, body: str, nav: str = "") -> str:
     return (
         f"<!doctype html><html><head><meta charset='utf-8'>"
@@ -175,34 +185,63 @@ def alert_chart(state: dict[str, Any]) -> str:
         return ""
     sdir = Path(state["scenario_dir"])
     m = json.loads((sdir / "metrics.json").read_text())
-    vals = m["series"][alert["service"]][alert["metric"]]
+    vals = (m["series"].get(alert["service"]) or {}).get(alert["metric"])
+    if not vals:
+        return ""
     step = float(m["step"])
-    keep = int(7200 / step)  # last two hours before the investigation
+    keep = min(len(vals), int(7200 / step))  # up to two hours before the investigation
     start_epoch = parse_ts(m["start"]) + step * (len(vals) - keep)
     vals = vals[-keep:]
     from sherlog.timeutil import iso
 
     post = None
     if state.get("actions"):
-        from sherlog.sim.simulator import Simulator
+        verified = sorted((sdir.parent / "verify").glob("post_metrics_*.json"))
+        if verified:  # live run: what Prometheus showed after the fix
+            pm = json.loads(verified[-1].read_text())
+            post = (pm["series"].get(alert["service"]) or {}).get(alert["metric"])
+        elif (sdir / "ground_truth.json").exists():  # demo run: the simulator's stream
+            from sherlog.sim.simulator import Simulator
 
-        sim = Simulator(sdir, [a["action"] for a in state["actions"]])
-        post = sim.post_metrics()["series"][alert["service"]][alert["metric"]]
+            sim = Simulator(sdir, [a["action"] for a in state["actions"]])
+            post = sim.post_metrics()["series"][alert["service"]][alert["metric"]]
     marks = [(c["ts"], c["id"]) for c in (state.get("context") or {}).get("changes", [])]
     marks.append((alert["fired_at"], "alert"))
     return svg_chart(vals, iso(start_epoch), step, alert["threshold"], marks, post)
 
 
 # ------------------------------------------------------------------ pages
-def runs_page(rows: list[dict[str, Any]], scenarios: list[str], csrf: str) -> str:
-    opts = "".join(f"<option value='{e(s)}'>{e(s)}</option>" for s in scenarios)
-    body = (
-        f"<h2>start an investigation</h2><form class='panel' method='post' action='/investigate'>"
-        f"<input type='hidden' name='csrf' value='{e(csrf)}'><select name='scenario'>{opts}</select> "
-        f"<label class='dim'><input type='checkbox' name='auto' value='1'> auto-approve</label> "
-        f"<button>investigate</button> <span class='dim'>runs offline unless ANTHROPIC_API_KEY is set"
-        f"</span></form><h2>runs</h2><table><tr><th>run</th><th>status</th><th>severity</th>"
-        f"<th>alert</th><th>service</th><th>scenario</th><th>updated</th></tr>"
+def runs_page(
+    rows: list[dict[str, Any]],
+    scenarios: list[str],
+    csrf: str,
+    live: dict[str, Any] | None = None,
+) -> str:
+    if live:
+        queued = ", ".join(e(x) for x in live.get("in_flight", [])) or "none"
+        body = (
+            f"<h2>connected</h2><div class='panel'><b>{e(live['platform'])}</b> · "
+            f"{len(live['services'])} services ({e(', '.join(live['services']))})<br>"
+            f"<span class='dim'>prometheus</span> {e(live['prometheus'])} · "
+            f"<span class='dim'>loki</span> {e(live['loki'])} · "
+            f"<span class='dim'>executor</span> {e(live['executor'])}<br>"
+            f"<span class='dim'>alerts:</span> <code>POST /webhook/alertmanager</code> · "
+            f"<code>POST /webhook/alert</code> · <span class='dim'>changes:</span> "
+            f"<code>POST /webhook/change</code><br><span class='dim'>investigating now:</span> "
+            f"{queued}</div>"
+        )
+    else:
+        opts = "".join(f"<option value='{e(s)}'>{e(s)}</option>" for s in scenarios)
+        body = (
+            f"<h2>start an investigation</h2><form class='panel' method='post' action='/investigate'>"
+            f"<input type='hidden' name='csrf' value='{e(csrf)}'><select name='scenario'>{opts}</select> "
+            f"<label class='dim'><input type='checkbox' name='auto' value='1'> auto-approve</label> "
+            f"<button>investigate</button> <span class='dim'>demo scenarios; runs offline unless "
+            f"ANTHROPIC_API_KEY is set</span></form>"
+        )
+    body += (
+        "<h2>runs</h2><table><tr><th>run</th><th>status</th><th>severity</th>"
+        "<th>alert</th><th>service</th><th>scenario</th><th>updated</th></tr>"
     )
     for r in rows:
         body += (

@@ -9,3 +9,6 @@ __pycache__/
 build/
 dist/
 deploy/.aws-state
+examples/demo-stack/.env
+examples/demo-stack/sherlog-token
+sherlog-data/

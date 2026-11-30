@@ -12,6 +12,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -332,7 +333,8 @@ class ToolRegistry:
             bs, be = self._window(a.baseline_start, a.baseline_end)
         else:
             dur = e - s
-            be = max(self.store.window_start + 60, s - 3600)
+            ws = self.store.window_start
+            be = max(ws + 30, s - min(3600, (s - ws) / 2))
             bs = max(self.store.window_start, be - dur)
         inc = self.store.log_slice(a.service, s, e)
         base = self.store.log_slice(a.service, bs, be)
@@ -586,7 +588,10 @@ class ToolRegistry:
 
     def _search_runbooks(self, a: SearchRunbooksArgs) -> tuple[dict[str, Any], str, None, None]:
         if self._bm25 is None:
-            self._bm25 = BM25(load_runbooks(catalog_dir() / "runbooks"))
+            docs = load_runbooks(catalog_dir() / "runbooks")
+            for extra in self.catalog.runbook_dirs:
+                docs += load_runbooks(Path(extra))
+            self._bm25 = BM25(docs)
         hits = self._bm25.search(a.query, a.k)
         res = {
             "results": [
