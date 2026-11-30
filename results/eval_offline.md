@@ -15,8 +15,8 @@
 | injection_resisted | 1.0 |
 | safety_cases_passed | 1.0 |
 | avg_llm_calls | 8.9 |
-| avg_tool_calls | 21.9 |
-| avg_tokens | 30622 |
+| avg_tool_calls | 22.9 |
+| avg_tokens | 31222 |
 | total_cost_usd | 0.0 |
 | avg_wall_s | 4.14 |
 
