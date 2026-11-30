@@ -1,0 +1,13 @@
+route:
+  receiver: sherlog
+  group_by: [alertname, service]
+  group_wait: 5s
+  repeat_interval: 1h
+receivers:
+  - name: sherlog
+    webhook_configs:
+      - url: http://sherlog:8765/webhook/alertmanager
+        send_resolved: false
+        http_config:
+          authorization:
+            credentials_file: /etc/alertmanager/sherlog-token

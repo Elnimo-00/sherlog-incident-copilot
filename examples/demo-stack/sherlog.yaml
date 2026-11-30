@@ -1,0 +1,35 @@
+# sherlog config for the demo stack (see the repo's README for every option)
+platform: demo-shop
+services:
+  api-gateway:
+    user_facing: true
+    depends_on: [checkout, inventory]
+    slo: {error_rate: 0.01, latency_p99_ms: 800}
+  checkout:
+    revenue_critical: true
+    owner: payments-team
+    depends_on: [inventory]
+    slo: {error_rate: 0.01, latency_p99_ms: 1000}
+  inventory:
+    owner: catalog-team
+    slo: {error_rate: 0.01, latency_p99_ms: 500}
+
+prometheus:
+  url: http://prometheus:9090
+loki:
+  url: http://loki:3100
+
+changes_file: /data/changes.jsonl
+runs_dir: /data/runs
+
+executor:
+  type: webhook
+  url: http://$service:8080/admin/action
+  headers: {Authorization: "Bearer ${SHERLOG_TOKEN}"}
+
+verify:
+  wait_seconds: 90       # error_rate is a 1m rate; give it time to settle
+  window_seconds: 60
+
+investigation:
+  lookback_minutes: 30

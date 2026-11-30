@@ -1,0 +1,47 @@
+# Demo: a small shop + Prometheus + Loki + Alertmanager, all wired into sherlog.
+#   echo "SHERLOG_TOKEN=$(openssl rand -hex 24)" > .env && printf %s "$(cut -d= -f2 .env)" > sherlog-token
+#   docker compose up -d --build        # wait ~10 min of healthy traffic for a baseline
+#   curl -X POST localhost:8081/admin/deploy -d '{"version": "1.15.0"}'   # ship the bug
+#   open http://127.0.0.1:8765          # approve the rollback sherlog proposes
+x-shop: &shop
+  build: ./shopapp
+  environment: &shopenv
+    SHERLOG_TOKEN: ${SHERLOG_TOKEN:?run the .env step in the header}
+  restart: unless-stopped
+services:
+  api-gateway:
+    <<: *shop
+    environment: {<<: *shopenv, SERVICE: api-gateway, VERSION: "3.2.0"}
+  checkout:
+    <<: *shop
+    environment: {<<: *shopenv, SERVICE: checkout, VERSION: "1.14.2"}
+    ports: ["127.0.0.1:8081:8080"]
+  inventory:
+    <<: *shop
+    environment: {<<: *shopenv, SERVICE: inventory, VERSION: "2.7.1"}
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9091}:9090"]
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./sherlog-token:/etc/alertmanager/sherlog-token:ro
+  loki:
+    image: grafana/loki:3.5.3
+    ports: ["127.0.0.1:3100:3100"]
+  sherlog:
+    build: ../..
+    environment:
+      SHERLOG_TOKEN: ${SHERLOG_TOKEN}
+      SHERLOG_CONFIG: /config/sherlog.yaml
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./sherlog.yaml:/config/sherlog.yaml:ro
+      - sherlog-data:/data
+    ports: ["127.0.0.1:8765:8765"]
+volumes:
+  sherlog-data:

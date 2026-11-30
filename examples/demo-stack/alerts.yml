@@ -1,0 +1,15 @@
+groups:
+  - name: shop
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{service="api-gateway",code=~"5.."}[1m]))
+            / sum(rate(http_requests_total{service="api-gateway"}[1m])) > 0.05
+        for: 30s
+        labels:
+          service: api-gateway
+          severity: page
+        annotations:
+          summary: api-gateway 5xx ratio above 5%
+          sherlog_metric: error_rate      # tells sherlog what this alert measures
+          sherlog_threshold: "0.05"
