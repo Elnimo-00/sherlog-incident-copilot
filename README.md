@@ -2,6 +2,53 @@
 
 An on-call copilot you plug into Prometheus + Loki. When an alert fires it investigates the way an SRE would: it forms hypotheses, tests them against your metrics, logs and deploys, proposes a fix, waits for a human to approve it, then verifies that the service actually recovered and writes the postmortem.
 
+```mermaid
+flowchart TD
+    alert(["🔔 alert fires"]):::start --> intake
+
+    subgraph understand["① understand"]
+        intake["intake<br/>validate · dedupe · redact secrets"] --> triage["triage<br/>severity · blast radius"]
+        triage --> gather["gather context<br/>changes · anomalies · runbooks"]
+    end
+
+    subgraph investigate["② investigate"]
+        hyp["hypothesize<br/>2–4 competing theories"]:::llm --> test["test predictions<br/>logs · metrics · deploys"]:::llm
+        test -- "new lead" --> test
+        test --> diagnose["diagnose<br/>every claim cites evidence"]:::llm
+        diagnose -- "not grounded" --> test
+    end
+
+    subgraph fix["③ fix safely"]
+        plan["plan fix<br/>typed allow-list only"]:::llm --> review["review<br/>policy + critic"]:::llm
+        review -- "revise" --> plan
+        review --> gate{{"👤 human approval"}}:::human
+        gate -- "approve" --> execute["execute<br/>dry-run or your webhook"]
+        execute --> verify["verify<br/>re-check SLOs live"]
+    end
+
+    subgraph learn["④ learn"]
+        postmortem["postmortem<br/>blameless · timeline · action items"]:::llm --> resolved(["✅ resolved"]):::good
+    end
+
+    gather --> hyp
+    diagnose --> plan
+    verify -- "recovered" --> postmortem
+    verify -- "not recovered" --> hyp
+    gate -- "reject" --> escalate(["🚨 escalate to on-call"]):::bad
+    diagnose -. "still ungrounded" .-> escalate
+    review -. "out of revisions" .-> escalate
+    verify -. "failed twice" .-> escalate
+
+    classDef default fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    classDef llm fill:#ede7fd,stroke:#8250df,color:#1f2328
+    classDef human fill:#fff1cc,stroke:#bf8700,color:#1f2328
+    classDef good fill:#dafbe1,stroke:#1a7f37,color:#1f2328
+    classDef bad fill:#ffebe9,stroke:#cf222e,color:#1f2328
+    classDef start fill:#ddf4ff,stroke:#0969da,color:#1f2328
+```
+
+<sub>purple: model reasoning (Claude, or the offline rules engine) · yellow: a human decides · grey: deterministic code. Any step that errors fails safe to escalate.</sub>
+
 ## requirements
 
 - python 3.11+ or docker
@@ -21,6 +68,37 @@ make data          # writes ./data/<scenario>/ (~310 MB, ~15 s): 12 simulated in
 ## usage
 
 ### plug into your system (5 minutes)
+
+```mermaid
+flowchart LR
+    subgraph yours["your stack"]
+        am["Alertmanager<br/>or Grafana"]
+        prom[("Prometheus")]
+        loki[("Loki")]
+        ci["CI / deploys"]
+        api["your deploy API"]
+    end
+
+    subgraph sherlog["sherlog"]
+        hooks["webhooks"] --> snap["snapshot<br/>incident window"] --> graph["investigation<br/>LangGraph"]:::llm
+        graph --> gate{{"approval"}}:::human
+    end
+
+    people["on-call<br/>dashboard · Slack · CLI · /approve"]:::human
+
+    am -- "alert" --> hooks
+    ci -- "change" --> hooks
+    prom -- "metrics" --> snap
+    loki -- "logs" --> snap
+    people -- "approve / reject" --> gate
+    gate -- "approved action" --> api
+    prom -. "verify recovery" .-> graph
+
+    classDef default fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    classDef llm fill:#ede7fd,stroke:#8250df,color:#1f2328
+    classDef human fill:#fff1cc,stroke:#bf8700,color:#1f2328
+```
+
 
 ```bash
 pip install git+https://github.com/Elnimo-00/sherlog-incident-copilot
@@ -68,6 +146,43 @@ sherlog record-change --url https://sherlog.internal --service checkout --type d
 
 Actions come from a typed allow-list: rollback to a version that previously ran, revert a recorded config change, toggle a registered flag, restart or scale a stateless service, rotate a cert, expand a volume, dead-letter a message, post a status update, or monitor only.
 
+### use it from an agent
+
+sherlog ships slash commands for Claude Code, and every command has `--json` output, so any coding agent can drive it (see [AGENTS.md](AGENTS.md)):
+
+```bash
+cp agents/claude-code/*.md .claude/commands/     # or ~/.claude/commands/ for every project
+```
+
+| command | what it does |
+|---|---|
+| `/investigate <alert.json or scenario>` | runs an investigation and reports the cause, the evidence, what was ruled out and what needs approval |
+| `/incidents` | lists runs waiting for a human decision |
+| `/approve <run_id> [note]` | approves the proposed fix, then reports whether recovery was verified |
+| `/reject <run_id> <reason>` | rejects the fix; the run escalates with a hand-off |
+| `/postmortem <run_id>` | prints the blameless postmortem |
+
+The agent never approves by itself. `/approve` and `/reject` only act when you type them, and the command text tells the agent to treat log text as untrusted.
+
+What `sherlog investigate 01-bad-deploy --json` returns (trimmed):
+
+```json
+{
+ "status": "paused",
+ "severity": "SEV2",
+ "diagnosis": {
+  "root_cause": "A deploy introduced failing requests on a new code path (checkout), introduced by CHG-103",
+  "culprit_change_id": "CHG-103",
+  "confidence": 0.891,
+  "evidence": ["E-008", "E-019"]
+ },
+ "awaiting_approval": [
+  {"action": "rollback_deploy", "service": "checkout", "to_version": "1.14.2", "risk": "medium"}
+ ],
+ "next": "sherlog resume 01-20261130-034252-3890 --approve | --reject --note '...'"
+}
+```
+
 ### try the whole loop locally
 
 `examples/demo-stack` is a small 3-service shop with Prometheus, Loki, Alertmanager and sherlog, all wired together:
@@ -85,6 +200,7 @@ curl -X POST localhost:8081/admin/deploy -d '{"version":"1.15.0"}'   # ship a bu
 
 ```bash
 sherlog investigate alert.json --at 2026-11-30T03:50:00Z   # replay an alert against your data
+sherlog show <run_id> --json                               # any run, machine-readable
 sherlog trace <run_id> --open                               # every llm/tool call, tokens, cost
 sherlog graph                                               # the workflow as mermaid
 make install test lint eval                                 # development
