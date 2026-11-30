@@ -1,0 +1,34 @@
+flowchart LR
+    alert(["🔔 alert"]):::start --> s1
+
+    subgraph s1["① understand"]
+        direction TB
+        intake["intake<br/>dedupe · redact secrets"] --> triage["triage<br/>severity · blast radius"] --> gather["gather context<br/>changes · anomalies<br/>runbooks"]
+    end
+
+    subgraph s2["② investigate"]
+        direction TB
+        hyp["hypothesize<br/>2–4 competing theories"]:::llm --> test["test predictions<br/>logs · metrics · deploys"]:::llm --> diagnose["diagnose<br/>every claim cites evidence"]:::llm
+        diagnose -. "not grounded" .-> test
+    end
+
+    subgraph s3["③ fix safely"]
+        direction TB
+        plan["plan fix<br/>typed allow-list only"]:::llm --> review["review<br/>policy + critic"]:::llm --> gate{{"👤 human approval"}}:::human
+        gate -- "approve" --> execute["execute<br/>dry-run or your webhook"] --> verify["verify<br/>re-check SLOs live<br/>not recovered: re-investigate"]
+        gate -- "reject" --> escalate(["🚨 hand off to on-call"]):::bad
+    end
+
+    subgraph s4["④ learn"]
+        direction TB
+        postmortem["postmortem<br/>timeline · root cause<br/>action items"]:::llm --> resolved(["✅ resolved"]):::good
+    end
+
+    s1 --> s2 --> s3 -- "recovered" --> s4
+
+    classDef default fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    classDef llm fill:#efe9fe,stroke:#8250df,color:#1f2328
+    classDef human fill:#fff4d4,stroke:#bf8700,color:#1f2328
+    classDef good fill:#dafbe1,stroke:#1a7f37,color:#1f2328
+    classDef bad fill:#ffebe9,stroke:#cf222e,color:#1f2328
+    classDef start fill:#ddf4ff,stroke:#0969da,color:#1f2328

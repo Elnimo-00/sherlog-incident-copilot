@@ -2,52 +2,9 @@
 
 An on-call copilot you plug into Prometheus + Loki. When an alert fires it investigates the way an SRE would: it forms hypotheses, tests them against your metrics, logs and deploys, proposes a fix, waits for a human to approve it, then verifies that the service actually recovered and writes the postmortem.
 
-```mermaid
-flowchart TD
-    alert(["🔔 alert fires"]):::start --> intake
+<p align="center"><img src="docs/diagrams/workflow.svg" alt="sherlog workflow: understand, investigate, fix safely with human approval, learn" width="100%"></p>
 
-    subgraph understand["① understand"]
-        intake["intake<br/>validate · dedupe · redact secrets"] --> triage["triage<br/>severity · blast radius"]
-        triage --> gather["gather context<br/>changes · anomalies · runbooks"]
-    end
-
-    subgraph investigate["② investigate"]
-        hyp["hypothesize<br/>2–4 competing theories"]:::llm --> test["test predictions<br/>logs · metrics · deploys"]:::llm
-        test -- "new lead" --> test
-        test --> diagnose["diagnose<br/>every claim cites evidence"]:::llm
-        diagnose -- "not grounded" --> test
-    end
-
-    subgraph fix["③ fix safely"]
-        plan["plan fix<br/>typed allow-list only"]:::llm --> review["review<br/>policy + critic"]:::llm
-        review -- "revise" --> plan
-        review --> gate{{"👤 human approval"}}:::human
-        gate -- "approve" --> execute["execute<br/>dry-run or your webhook"]
-        execute --> verify["verify<br/>re-check SLOs live"]
-    end
-
-    subgraph learn["④ learn"]
-        postmortem["postmortem<br/>blameless · timeline · action items"]:::llm --> resolved(["✅ resolved"]):::good
-    end
-
-    gather --> hyp
-    diagnose --> plan
-    verify -- "recovered" --> postmortem
-    verify -- "not recovered" --> hyp
-    gate -- "reject" --> escalate(["🚨 escalate to on-call"]):::bad
-    diagnose -. "still ungrounded" .-> escalate
-    review -. "out of revisions" .-> escalate
-    verify -. "failed twice" .-> escalate
-
-    classDef default fill:#f6f8fa,stroke:#8c959f,color:#1f2328
-    classDef llm fill:#ede7fd,stroke:#8250df,color:#1f2328
-    classDef human fill:#fff1cc,stroke:#bf8700,color:#1f2328
-    classDef good fill:#dafbe1,stroke:#1a7f37,color:#1f2328
-    classDef bad fill:#ffebe9,stroke:#cf222e,color:#1f2328
-    classDef start fill:#ddf4ff,stroke:#0969da,color:#1f2328
-```
-
-<sub>purple: model reasoning (Claude, or the offline rules engine) · yellow: a human decides · grey: deterministic code. Any step that errors fails safe to escalate.</sub>
+<sub>purple: model reasoning (Claude, or the offline rules engine) · yellow: a human decides · grey: deterministic code. Any step that errors fails safe to a human. Diagram sources: `docs/diagrams/*.mmd`.</sub>
 
 ## requirements
 
@@ -69,35 +26,7 @@ make data          # writes ./data/<scenario>/ (~310 MB, ~15 s): 12 simulated in
 
 ### plug into your system (5 minutes)
 
-```mermaid
-flowchart LR
-    subgraph yours["your stack"]
-        am["Alertmanager<br/>or Grafana"]
-        prom[("Prometheus")]
-        loki[("Loki")]
-        ci["CI / deploys"]
-        api["your deploy API"]
-    end
-
-    subgraph sherlog["sherlog"]
-        hooks["webhooks"] --> snap["snapshot<br/>incident window"] --> graph["investigation<br/>LangGraph"]:::llm
-        graph --> gate{{"approval"}}:::human
-    end
-
-    people["on-call<br/>dashboard · Slack · CLI · /approve"]:::human
-
-    am -- "alert" --> hooks
-    ci -- "change" --> hooks
-    prom -- "metrics" --> snap
-    loki -- "logs" --> snap
-    people -- "approve / reject" --> gate
-    gate -- "approved action" --> api
-    prom -. "verify recovery" .-> graph
-
-    classDef default fill:#f6f8fa,stroke:#8c959f,color:#1f2328
-    classDef llm fill:#ede7fd,stroke:#8250df,color:#1f2328
-    classDef human fill:#fff1cc,stroke:#bf8700,color:#1f2328
-```
+<p align="center"><img src="docs/diagrams/architecture.svg" alt="how sherlog plugs in: your stack feeds sherlog, which asks you to approve and calls your deploy API" width="100%"></p>
 
 
 ```bash

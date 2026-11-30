@@ -1,0 +1,29 @@
+flowchart TB
+    subgraph inputs["your stack"]
+        direction LR
+        am["🔔 Alertmanager / Grafana<br/>alerts"]
+        ci["CI / deploys<br/>change log"]
+        prom[("Prometheus<br/>metrics")]
+        loki[("Loki<br/>logs")]
+        am ~~~ ci ~~~ prom ~~~ loki
+    end
+
+    subgraph sl["sherlog"]
+        direction LR
+        hooks["webhooks<br/>bearer token"] --> snap["snapshot<br/>incident window"] --> inv["investigate<br/>hypothesize · test · diagnose"]:::llm --> gate{{"approval gate"}}:::human --> verify["verify<br/>re-query SLOs"]
+    end
+
+    subgraph outputs["you"]
+        direction LR
+        people["👤 on-call<br/>dashboard · Slack · CLI<br/>/approve in Claude Code"]:::human
+        api["your deploy API<br/>rollback · revert · flag"]
+        pm["📄 postmortem"]:::good
+        people ~~~ api ~~~ pm
+    end
+
+    inputs --> sl --> outputs
+
+    classDef default fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    classDef llm fill:#efe9fe,stroke:#8250df,color:#1f2328
+    classDef human fill:#fff4d4,stroke:#bf8700,color:#1f2328
+    classDef good fill:#dafbe1,stroke:#1a7f37,color:#1f2328
