@@ -1,0 +1,24 @@
+name: claude-eval
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: model id
+        default: claude-sonnet-5-5
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: make install data
+      - run: .venv/bin/sherlog eval --provider anthropic
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SHERLOG_MODEL: ${{ inputs.model }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claude-eval
+          path: results/eval_anthropic.*

@@ -1,0 +1,89 @@
+# Shopfront: a fictional e-commerce platform. Single source of truth for the
+# dependency graph, SLOs and the feature-flag registry used by tools and policy.
+platform: shopfront
+
+services:
+  api-gateway:
+    kind: stateless
+    tier: edge
+    user_facing: true
+    owner: team-edge
+    replicas: 6
+    depends_on: [auth, checkout, search, inventory]
+    slo: {error_rate: 0.01, latency_p99_ms: 800, synthetic_probe_success_min: 0.9}
+  auth:
+    kind: stateless
+    tier: core
+    owner: team-identity
+    replicas: 4
+    depends_on: [postgres, redis]
+    slo: {error_rate: 0.01, latency_p99_ms: 400}
+  checkout:
+    kind: stateless
+    tier: core
+    revenue_critical: true
+    owner: team-checkout
+    replicas: 4
+    depends_on: [auth, inventory, payments, postgres, notifications]
+    slo: {error_rate: 0.01, latency_p99_ms: 1200}
+  payments:
+    kind: stateless
+    tier: core
+    revenue_critical: true
+    owner: team-payments
+    replicas: 3
+    depends_on: [postgres, paycore]
+    slo: {error_rate: 0.01, latency_p99_ms: 1500}
+  inventory:
+    kind: stateless
+    tier: core
+    owner: team-catalog
+    replicas: 4
+    depends_on: [postgres, redis]
+    slo: {error_rate: 0.01, latency_p99_ms: 500}
+  search:
+    kind: stateless
+    tier: core
+    owner: team-catalog
+    replicas: 4
+    depends_on: [redis, postgres]
+    slo: {error_rate: 0.01, latency_p99_ms: 900}
+  notifications:
+    kind: queue-consumer
+    tier: async
+    owner: team-messaging
+    replicas: 2
+    depends_on: [postgres]
+    slo: {queue_depth_max: 500}
+  postgres:
+    kind: stateful
+    tier: data
+    owner: team-data
+    replicas: 1
+    depends_on: []
+    slo: {error_rate: 0.01, latency_p99_ms: 200, cpu_pct_max: 85, disk_used_pct_max: 85}
+  redis:
+    kind: stateful
+    tier: data
+    owner: team-data
+    replicas: 1
+    depends_on: []
+    slo: {cache_hit_rate_min: 0.8}
+
+external:
+  paycore:
+    description: Third-party card payment provider (not operated by us)
+    status_page: https://status.paycore.example
+
+flags:
+  cache.request_coalescing: {default: false, owner: team-data, description: Coalesce concurrent cache misses for the same key into one DB load}
+  payments.fallback_provider: {default: false, owner: team-payments, description: Route card charges to the secondary provider}
+  search.personalized_ranking: {default: false, owner: team-catalog, description: Rank search results using recent user events}
+  gateway.load_shedding: {default: false, owner: team-edge, description: Shed low-priority traffic when upstream saturation is detected}
+  checkout.promo_v2: {default: false, owner: team-checkout, description: New promo-code engine}
+
+# Sizes used by the simulator for expand_volume / scale_service validation.
+limits:
+  max_replicas: 20
+  volumes:
+    postgres: {mount: /var/lib/postgresql, size_gb: 200, max_size_gb: 1000}

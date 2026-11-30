@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sherlog"
+version = "0.1.0"
+description = "On-call incident copilot: investigates alerts over logs, metrics and changes, proposes human-approved fixes, verifies them, drafts postmortems."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.6",
+  "anthropic>=0.40",
+  "pyyaml>=6",
+  "langgraph>=1.0",
+  "langgraph-checkpoint-sqlite>=3.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "types-PyYAML"]
+
+[project.scripts]
+sherlog = "sherlog.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sherlog = ["catalog/*.yaml", "catalog/runbooks/*.md"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S"]
+ignore = ["E501", "S101", "S311", "RUF001", "RUF012"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "B", "E501"]
+# sim/ builds synthetic log text: SQL-looking strings are fake log lines, long lines are literals.
+"src/sherlog/sim/*" = ["S608", "E741", "E501"]
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+mypy_path = "src"
+packages = ["sherlog"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["slow: generates full scenario data"]
