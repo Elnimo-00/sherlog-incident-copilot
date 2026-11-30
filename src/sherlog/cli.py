@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import webbrowser
 from pathlib import Path
@@ -13,11 +14,65 @@ from sherlog.engine.tracing import read_trace, totals
 from sherlog.workflow.runner import data_dir, list_runs, resume_run, runs_dir, start_run
 
 
-def _print_result(r: object) -> None:
+def summary(state: dict[str, Any], run_path: Path) -> dict[str, Any]:
+    """Stable, machine-readable view of a run (what `--json` prints for agents)."""
+    d = state.get("diagnosis") or {}
+    v = state.get("verification") or {}
+    t = totals(read_trace(run_path / "trace.jsonl"))
+    pm = run_path / "postmortem.md"
+    return {
+        "run_id": state["run_id"],
+        "status": state.get("status"),
+        "severity": state.get("severity"),
+        "alert": {
+            k: (state.get("alert") or {}).get(k)
+            for k in ("name", "service", "metric", "value", "threshold", "fired_at")
+        },
+        "diagnosis": {
+            "root_cause": d.get("root_cause"),
+            "category": d.get("category"),
+            "service": d.get("service"),
+            "culprit_change_id": d.get("culprit_change_id"),
+            "confidence": d.get("confidence"),
+            "evidence": d.get("cited_evidence"),
+        }
+        if d
+        else None,
+        "hypotheses": [
+            {
+                "id": h["id"],
+                "statement": h["statement"],
+                "status": h["status"],
+                "confidence": h["confidence"],
+            }
+            for h in state.get("hypotheses", [])
+        ],
+        "awaiting_approval": (state.get("pending") or {}).get("actions")
+        if state.get("status") == "paused"
+        else None,
+        "actions_taken": [a["message"] for a in state.get("actions", [])],
+        "verified_recovery": v.get("recovered") if v else None,
+        "security_notes": state.get("security_notes", []),
+        "escalation_reason": (state.get("escalation") or {}).get("reason"),
+        "postmortem_path": str(pm) if pm.exists() else None,
+        "usage": t,
+        "next": (
+            f"sherlog resume {state['run_id']} --approve | --reject --note '...'"
+            if state.get("status") == "paused"
+            else None
+        ),
+    }
+
+
+def _print_result(r: object, as_json: bool = False) -> None:
     from sherlog.workflow.runner import RunResult
 
     assert isinstance(r, RunResult)
     s = r.state
+    if as_json:
+        snap = s.model_dump(mode="json") | {"pending": r.pending}
+        print(json.dumps(summary(snap, r.run_path), indent=1))
+        return
     for ev in s.events:
         print(f"  {ev.at[11:19]}  {ev.node:17} {ev.message}")
     t = totals(read_trace(r.run_path / "trace.jsonl"))
@@ -76,7 +131,7 @@ def cmd_investigate(a: argparse.Namespace) -> int:
         )
     else:
         r = start_run(a.target, provider=a.provider, auto_approve=a.auto_approve)
-    _print_result(r)
+    _print_result(r, a.json)
     return 0 if r.status in ("resolved", "paused", "duplicate") else 1
 
 
@@ -211,6 +266,23 @@ def cmd_record_change(a: argparse.Namespace) -> int:
 
 def cmd_pending(a: argparse.Namespace) -> int:
     rows = [r for r in list_runs(_root(a)) if r["status"] == "paused"]
+    if a.json:
+        print(
+            json.dumps(
+                [
+                    {
+                        "run_id": r["run_id"],
+                        "severity": r["severity"],
+                        "alert": r["alert"],
+                        "service": r["service"],
+                        "actions": (r["pending"] or {}).get("actions", []),
+                    }
+                    for r in rows
+                ],
+                indent=1,
+            )
+        )
+        return 0
     if not rows:
         print("no runs awaiting approval")
     for r in rows:
@@ -230,8 +302,41 @@ def cmd_resume(a: argparse.Namespace) -> int:
         by=a.by or "on-call (cli)",
         root=_root(a),
     )
-    _print_result(r)
+    _print_result(r, a.json)
     return 0 if r.status in ("resolved", "escalated") else 1
+
+
+def cmd_show(a: argparse.Namespace) -> int:
+    from sherlog.engine.checkpoint import read_snapshot
+
+    path = _root(a) / a.run_id
+    if (
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", a.run_id)
+        or not (path / "state.json").exists()
+    ):
+        print(f"no run {a.run_id!r}", file=sys.stderr)
+        return 1
+    if a.postmortem:
+        pm = path / "postmortem.md"
+        print(pm.read_text() if pm.exists() else "no postmortem yet (run still open)")
+        return 0
+    view = summary(read_snapshot(path / "state.json"), path)
+    if a.json:
+        print(json.dumps(view, indent=1))
+        return 0
+    d = view["diagnosis"] or {}
+    print(f"{view['run_id']}: {view['status']} {view['severity'] or ''}")
+    print(f"  alert:     {view['alert']['name']} on {view['alert']['service']}")
+    print(f"  cause:     {d.get('root_cause') or 'not established'}")
+    for h in view["hypotheses"]:
+        print(f"  {h['id']:4} {h['status']:9} {h['confidence']:.2f}  {h['statement'][:90]}")
+    if view["awaiting_approval"]:
+        print(f"  awaiting:  {json.dumps(view['awaiting_approval'])}")
+    for x in view["actions_taken"]:
+        print(f"  action:    {x}")
+    if view["escalation_reason"]:
+        print(f"  escalated: {view['escalation_reason']}")
+    return 0
 
 
 def cmd_trace(a: argparse.Namespace) -> int:
@@ -313,14 +418,23 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--at", help="live: investigate as of this ISO time instead of now")
     i.add_argument("--provider", choices=["offline", "anthropic"])
     i.add_argument("--auto-approve", action="store_true")
+    i.add_argument("--json", action="store_true", help="machine-readable summary (for agents)")
     i.set_defaults(fn=cmd_investigate)
-    sub.add_parser("pending", help="list runs awaiting approval").set_defaults(fn=cmd_pending)
+    pe = sub.add_parser("pending", help="list runs awaiting approval")
+    pe.add_argument("--json", action="store_true")
+    pe.set_defaults(fn=cmd_pending)
+    sh = sub.add_parser("show", help="summarize a run (or print its postmortem)")
+    sh.add_argument("run_id")
+    sh.add_argument("--json", action="store_true")
+    sh.add_argument("--postmortem", action="store_true")
+    sh.set_defaults(fn=cmd_show)
     r = sub.add_parser("resume", help="approve or reject a paused run")
     r.add_argument("run_id")
     r.add_argument("--approve", action="store_true")
     r.add_argument("--reject", action="store_true")
     r.add_argument("--note")
     r.add_argument("--by")
+    r.add_argument("--json", action="store_true")
     r.set_defaults(fn=cmd_resume)
     t = sub.add_parser("trace", help="render a run's trace as self-contained HTML")
     t.add_argument("run_id")
