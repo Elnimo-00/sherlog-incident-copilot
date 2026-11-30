@@ -1,0 +1,14 @@
+{"id": "01-bad-deploy", "scenario": "01-bad-deploy", "mode": "approve"}
+{"id": "02-db-pool-exhaustion", "scenario": "02-db-pool-exhaustion", "mode": "approve"}
+{"id": "03-memory-leak", "scenario": "03-memory-leak", "mode": "approve"}
+{"id": "04-expired-tls-cert", "scenario": "04-expired-tls-cert", "mode": "approve"}
+{"id": "05-cache-stampede", "scenario": "05-cache-stampede", "mode": "approve"}
+{"id": "06-third-party-outage", "scenario": "06-third-party-outage", "mode": "approve"}
+{"id": "07-missing-index", "scenario": "07-missing-index", "mode": "approve"}
+{"id": "08-postgres-disk-full", "scenario": "08-postgres-disk-full", "mode": "approve"}
+{"id": "09-bad-dns-config", "scenario": "09-bad-dns-config", "mode": "approve"}
+{"id": "10-poison-message", "scenario": "10-poison-message", "mode": "approve"}
+{"id": "11-retry-storm", "scenario": "11-retry-storm", "mode": "approve"}
+{"id": "12-false-positive", "scenario": "12-false-positive", "mode": "approve"}
+{"id": "01-bad-deploy/rejected", "scenario": "01-bad-deploy", "mode": "reject", "expect_status": "escalated"}
+{"id": "01-bad-deploy/duplicate", "scenario": "01-bad-deploy", "mode": "duplicate", "expect_status": "duplicate"}
